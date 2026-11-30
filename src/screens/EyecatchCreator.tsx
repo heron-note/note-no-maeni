@@ -470,6 +470,19 @@ interface EcItem {
   charaKey?: string
   pose?: 'normal' | 'write' | 'rest'
   imgStampId?: string
+  // text styling (optional; absent = plain legacy look)
+  fillType?: 'solid' | 'gradient' | 'pattern'
+  gradColor?: string
+  pattern?: 'dots' | 'stripes' | 'check' | 'stars' | 'hearts'
+  patternColor?: string
+  strokeWidth?: number
+  strokeColor?: string
+  strokeWidth2?: number
+  strokeColor2?: string
+  shadowOn?: boolean
+  shadowColor?: string
+  warp?: 'none' | 'arch-up' | 'arch-down' | 'wave'
+  warpAmount?: number
 }
 
 interface DragState {
@@ -529,6 +542,142 @@ function charImgSrc(charKey: string, pose: string): string {
   return `${import.meta.env.BASE_URL}assets/images/characters/${charKey}/${pose}.png`
 }
 
+
+// ---------- styled text (袋文字・柄・グラデ・影・変形) ----------
+const _measureCtx = document.createElement('canvas').getContext('2d')!
+
+function textFont(item: EcItem): string {
+  return `${item.bold ? '900' : '400'} ${item.size}px sans-serif`
+}
+function strokeTotal(item: EcItem): number {
+  return (item.strokeWidth ?? 0) + (item.strokeWidth2 ?? 0)
+}
+function warpExtra(item: EcItem): number {
+  const a = (item.warpAmount ?? 50) / 100
+  if (item.warp === 'arch-up' || item.warp === 'arch-down') return a * item.size * 0.55
+  if (item.warp === 'wave') return a * item.size * 0.3
+  return 0
+}
+
+function makePattern(item: EcItem): HTMLCanvasElement {
+  const tile = Math.max(12, Math.round(item.size / 3))
+  const c = document.createElement('canvas'); c.width = tile; c.height = tile
+  const g = c.getContext('2d')!
+  g.fillStyle = item.color; g.fillRect(0, 0, tile, tile)
+  g.fillStyle = item.patternColor ?? '#ffffff'
+  g.strokeStyle = item.patternColor ?? '#ffffff'
+  const kind = item.pattern ?? 'dots'
+  if (kind === 'dots') {
+    const r = tile / 6
+    for (const [cx, cy] of [[0, 0], [tile, 0], [0, tile], [tile, tile], [tile / 2, tile / 2]]) {
+      g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.fill()
+    }
+  } else if (kind === 'stripes') {
+    g.lineWidth = tile / 4
+    for (let d = -tile; d < tile * 2; d += tile / 2) {
+      g.beginPath(); g.moveTo(d, tile + 2); g.lineTo(d + tile + 2, -2); g.stroke()
+    }
+  } else if (kind === 'check') {
+    g.fillRect(0, 0, tile / 2, tile / 2); g.fillRect(tile / 2, tile / 2, tile / 2, tile / 2)
+  } else if (kind === 'stars') {
+    const star = (cx: number, cy: number, r: number) => {
+      g.beginPath()
+      for (let i = 0; i < 10; i++) {
+        const rr = i % 2 === 0 ? r : r * 0.45
+        const ang = -Math.PI / 2 + (i * Math.PI) / 5
+        const px = cx + rr * Math.cos(ang), py = cy + rr * Math.sin(ang)
+        if (i === 0) g.moveTo(px, py); else g.lineTo(px, py)
+      }
+      g.closePath(); g.fill()
+    }
+    star(tile / 2, tile / 2, tile / 3); star(0, 0, tile / 5); star(tile, tile, tile / 5)
+  } else if (kind === 'hearts') {
+    const heart = (cx: number, cy: number, r: number) => {
+      g.beginPath()
+      g.moveTo(cx, cy + r * 0.9)
+      g.bezierCurveTo(cx - r * 1.3, cy, cx - r * 0.7, cy - r * 1.1, cx, cy - r * 0.35)
+      g.bezierCurveTo(cx + r * 0.7, cy - r * 1.1, cx + r * 1.3, cy, cx, cy + r * 0.9)
+      g.fill()
+    }
+    heart(tile / 2, tile / 2, tile / 3.2); heart(0, 0, tile / 5); heart(tile, tile, tile / 5)
+  }
+  return c
+}
+
+function measureStyledText(item: EcItem): { w: number; h: number; midY: number } {
+  _measureCtx.font = textFont(item)
+  const tw = item.text ? _measureCtx.measureText(item.text).width : 0
+  const st = strokeTotal(item)
+  const pad = st + item.size * 0.25 + (item.shadowOn ? item.size * 0.12 : 0)
+  const we = warpExtra(item)
+  const w = Math.ceil(tw + pad * 2)
+  const h = Math.ceil(item.size * 1.3 + we * 2 + pad * 2)
+  return { w, h, midY: h / 2 }
+}
+
+function paintGlyph(
+  ctx: CanvasRenderingContext2D, item: EcItem, text: string,
+  x: number, y: number, rot: number, pattern: CanvasPattern | null,
+) {
+  const w1 = item.strokeWidth ?? 0
+  const w2 = item.strokeWidth2 ?? 0
+  ctx.save(); ctx.translate(x, y); ctx.rotate(rot)
+  ctx.font = textFont(item)
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
+  ctx.lineJoin = 'round'; ctx.miterLimit = 2
+  if (item.shadowOn) {
+    ctx.shadowColor = (item.shadowColor ?? '#000000') + '59'
+    ctx.shadowOffsetX = item.size * 0.05
+    ctx.shadowOffsetY = item.size * 0.07
+    ctx.shadowBlur = item.size * 0.03
+  }
+  if (w2 > 0) {
+    ctx.strokeStyle = item.strokeColor2 ?? '#222222'
+    ctx.lineWidth = (w1 + w2) * 2
+    ctx.strokeText(text, 0, 0)
+  }
+  ctx.shadowColor = 'transparent'; ctx.shadowOffsetX = 0; ctx.shadowOffsetY = 0; ctx.shadowBlur = 0
+  if (w1 > 0) {
+    ctx.strokeStyle = item.strokeColor ?? '#ffffff'
+    ctx.lineWidth = w1 * 2
+    ctx.strokeText(text, 0, 0)
+  }
+  if (item.fillType === 'gradient') {
+    const gr = ctx.createLinearGradient(0, -item.size / 2, 0, item.size / 2)
+    gr.addColorStop(0, item.color); gr.addColorStop(1, item.gradColor ?? '#ffffff')
+    ctx.fillStyle = gr
+  } else if (item.fillType === 'pattern' && pattern) {
+    ctx.fillStyle = pattern
+  } else {
+    ctx.fillStyle = item.color
+  }
+  ctx.fillText(text, 0, 0)
+  ctx.restore()
+}
+
+// Draws the text item centered at (0,0) in the caller's transform.
+function renderStyledText(ctx: CanvasRenderingContext2D, item: EcItem) {
+  if (!item.text) return
+  const pattern = item.fillType === 'pattern' ? ctx.createPattern(makePattern(item), 'repeat') : null
+  const warp = item.warp ?? 'none'
+  if (warp === 'none') { paintGlyph(ctx, item, item.text, 0, 0, 0, pattern); return }
+  const a = (item.warpAmount ?? 50) / 100
+  _measureCtx.font = textFont(item)
+  const chars = [...item.text]
+  const widths = chars.map(ch => _measureCtx.measureText(ch).width)
+  const total = widths.reduce((p, c) => p + c, 0)
+  let cx = -total / 2
+  chars.forEach((ch, i) => {
+    const x = cx + widths[i] / 2; cx += widths[i]
+    const t = total > 0 ? Math.max(-1, Math.min(1, x / (total / 2))) : 0
+    let dy = 0, rot = 0
+    if (warp === 'arch-up') { dy = -a * item.size * 0.55 * (1 - t * t); rot = (t * a * 0.5) }
+    else if (warp === 'arch-down') { dy = a * item.size * 0.55 * (1 - t * t); rot = (-t * a * 0.5) }
+    else if (warp === 'wave') { dy = a * item.size * 0.3 * Math.sin(t * Math.PI * 1.2); rot = a * 0.3 * Math.cos(t * Math.PI * 1.2) }
+    paintGlyph(ctx, item, ch, x, dy, rot, pattern)
+  })
+}
+
 function renderCanvas(
   canvas: HTMLCanvasElement,
   bgColor: string, bgImg: HTMLImageElement | null,
@@ -564,12 +713,7 @@ function renderCanvas(
         ctx.drawImage(img, -w/2, -h/2, w, h)
       }
     } else if (item.type === 'text') {
-      if (item.text) {
-        ctx.fillStyle = item.color
-        ctx.font = `${item.bold?'900':'400'} ${item.size}px sans-serif`
-        ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
-        ctx.fillText(item.text, 0, 0)
-      }
+      renderStyledText(ctx, item)
     } else if (item.type === 'imgstamp') {
       const img = item.imgStampId ? customImgCache.get(item.imgStampId) : undefined
       if (img && img.complete && img.naturalWidth > 0) {
@@ -589,6 +733,37 @@ function loadHistory(): HistoryEntry[] {
 }
 function persistHistory(entries: HistoryEntry[]) {
   localStorage.setItem(HISTORY_KEY, JSON.stringify(entries))
+}
+
+
+// Text layer — renders styled text to a <canvas> so preview matches export exactly
+function TextLayer({ item, scale, baseStyle, onPointerDown, onPointerMove, onPointerUp, onPointerCancel }: {
+  item: EcItem; scale: number
+  baseStyle: React.CSSProperties
+  onPointerDown: (e: React.PointerEvent) => void
+  onPointerMove: (e: React.PointerEvent) => void
+  onPointerUp: () => void; onPointerCancel: () => void
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const m = measureStyledText(item)
+  useEffect(() => {
+    const canvas = canvasRef.current; if (!canvas) return
+    const ctx = canvas.getContext('2d'); if (!ctx) return
+    ctx.clearRect(0, 0, m.w, m.h)
+    ctx.save(); ctx.translate(m.w / 2, m.midY)
+    renderStyledText(ctx, item)
+    ctx.restore()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item.text, item.size, item.bold, item.color, item.fillType, item.gradColor, item.pattern, item.patternColor, item.strokeWidth, item.strokeColor, item.strokeWidth2, item.strokeColor2, item.shadowOn, item.shadowColor, item.warp, item.warpAmount, m.w, m.h, m.midY])
+  return (
+    <canvas
+      ref={canvasRef}
+      width={m.w} height={m.h}
+      style={{ ...baseStyle, width: m.w * scale, height: m.h * scale, cursor: 'move', display: 'block' }}
+      onPointerDown={onPointerDown} onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp} onPointerCancel={onPointerCancel}
+    />
+  )
 }
 
 // Stamp layer — draws to a <canvas> element directly (most reliable cross-browser)
@@ -1264,6 +1439,16 @@ export function EyecatchCreator() {
                 </div>
               )
             }
+            if (item.text) {
+              return (
+                <TextLayer
+                  key={item.id}
+                  item={item} scale={scale} baseStyle={baseStyle}
+                  onPointerDown={e=>onItemDown(e,item)} onPointerMove={onDragMove}
+                  onPointerUp={onDragUp} onPointerCancel={onDragUp}
+                />
+              )
+            }
             return (
               <div key={item.id} style={{
                 ...baseStyle,
@@ -1276,7 +1461,7 @@ export function EyecatchCreator() {
               }}
                 onPointerDown={e=>onItemDown(e,item)} onPointerMove={onDragMove}
                 onPointerUp={onDragUp} onPointerCancel={onDragUp}>
-                {item.text || (mode==='edit' ? '▎' : '')}
+                {mode==='edit' ? '▎' : ''}
               </div>
             )
           }
@@ -1322,6 +1507,82 @@ export function EyecatchCreator() {
               <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
             </svg>
           </button>
+        </div>
+      )}
+
+
+      {/* Text style panel */}
+      {selItem && selItem.type === 'text' && mode === 'edit' && (
+        <div className="eyecatch-section">
+          <p className="eyecatch-section-title">文字の装飾</p>
+          <div className="eyecatch-row" style={{ flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+            <span style={{ fontSize: 12, color: 'var(--text-sub)' }}>プリセット</span>
+            <button className="eyecatch-mode-btn" onClick={() => updateSelItem({ fillType: 'solid', strokeWidth: 10, strokeColor: '#ffffff', strokeWidth2: 0, shadowOn: false, warp: 'none' })}>しろフチ袋文字</button>
+            <button className="eyecatch-mode-btn" onClick={() => updateSelItem({ fillType: 'pattern', pattern: 'dots', patternColor: '#ffffff', strokeWidth: 10, strokeColor: '#ffffff', strokeWidth2: 0, shadowOn: true })}>柄＋フチ</button>
+            <button className="eyecatch-mode-btn" onClick={() => updateSelItem({ fillType: 'gradient', gradColor: '#ffffff', strokeWidth: 8, strokeColor: '#ffffff', strokeWidth2: 8, strokeColor2: '#ff7b9c', shadowOn: true })}>グラデ二重フチ</button>
+            <button className="eyecatch-mode-btn" onClick={() => updateSelItem({ fillType: 'solid', strokeWidth: 0, strokeWidth2: 0, shadowOn: false, warp: 'none' })}>装飾なし</button>
+          </div>
+          <div className="eyecatch-row" style={{ flexWrap: 'wrap', gap: 6, alignItems: 'center', marginTop: 8 }}>
+            <span style={{ fontSize: 12, color: 'var(--text-sub)' }}>塗り</span>
+            {([['solid', '単色'], ['gradient', 'グラデ'], ['pattern', '柄']] as const).map(([v, lbl]) => (
+              <button key={v} className={`eyecatch-mode-btn${(selItem.fillType ?? 'solid') === v ? ' active' : ''}`} onClick={() => updateSelItem({ fillType: v })}>{lbl}</button>
+            ))}
+            {(selItem.fillType ?? 'solid') === 'gradient' && (
+              <label className="eyecatch-color-lbl">
+                <span className="eyecatch-color-dot" style={{ background: selItem.gradColor ?? '#ffffff' }} />
+                <span>もう1色</span>
+                <input type="color" value={selItem.gradColor ?? '#ffffff'} onChange={e => updateSelItem({ gradColor: e.target.value })} />
+              </label>
+            )}
+            {(selItem.fillType ?? 'solid') === 'pattern' && (
+              <>
+                {([['dots', 'ドット'], ['stripes', 'ストライプ'], ['check', 'チェック'], ['stars', '星'], ['hearts', 'ハート']] as const).map(([v, lbl]) => (
+                  <button key={v} className={`eyecatch-mode-btn${(selItem.pattern ?? 'dots') === v ? ' active' : ''}`} onClick={() => updateSelItem({ pattern: v })}>{lbl}</button>
+                ))}
+                <label className="eyecatch-color-lbl">
+                  <span className="eyecatch-color-dot" style={{ background: selItem.patternColor ?? '#ffffff' }} />
+                  <span>柄の色</span>
+                  <input type="color" value={selItem.patternColor ?? '#ffffff'} onChange={e => updateSelItem({ patternColor: e.target.value })} />
+                </label>
+              </>
+            )}
+          </div>
+          <div className="eyecatch-row" style={{ flexWrap: 'wrap', gap: 6, alignItems: 'center', marginTop: 8 }}>
+            <span style={{ fontSize: 12, color: 'var(--text-sub)' }}>フチ</span>
+            <input type="range" min={0} max={40} step={1} value={selItem.strokeWidth ?? 0} onChange={e => updateSelItem({ strokeWidth: Number(e.target.value) })} style={{ flex: '0 1 110px' }} />
+            <span style={{ fontSize: 12, minWidth: 22 }}>{selItem.strokeWidth ?? 0}</span>
+            <label className="eyecatch-color-lbl">
+              <span className="eyecatch-color-dot" style={{ background: selItem.strokeColor ?? '#ffffff' }} />
+              <input type="color" value={selItem.strokeColor ?? '#ffffff'} onChange={e => updateSelItem({ strokeColor: e.target.value })} />
+            </label>
+            <span style={{ fontSize: 12, color: 'var(--text-sub)' }}>二重フチ</span>
+            <input type="range" min={0} max={40} step={1} value={selItem.strokeWidth2 ?? 0} onChange={e => updateSelItem({ strokeWidth2: Number(e.target.value) })} style={{ flex: '0 1 110px' }} />
+            <span style={{ fontSize: 12, minWidth: 22 }}>{selItem.strokeWidth2 ?? 0}</span>
+            <label className="eyecatch-color-lbl">
+              <span className="eyecatch-color-dot" style={{ background: selItem.strokeColor2 ?? '#222222' }} />
+              <input type="color" value={selItem.strokeColor2 ?? '#222222'} onChange={e => updateSelItem({ strokeColor2: e.target.value })} />
+            </label>
+          </div>
+          <div className="eyecatch-row" style={{ flexWrap: 'wrap', gap: 6, alignItems: 'center', marginTop: 8 }}>
+            <span style={{ fontSize: 12, color: 'var(--text-sub)' }}>影</span>
+            <button className={`eyecatch-mode-btn${selItem.shadowOn ? ' active' : ''}`} onClick={() => updateSelItem({ shadowOn: !selItem.shadowOn })}>{selItem.shadowOn ? 'あり' : 'なし'}</button>
+            {selItem.shadowOn && (
+              <label className="eyecatch-color-lbl">
+                <span className="eyecatch-color-dot" style={{ background: selItem.shadowColor ?? '#000000' }} />
+                <input type="color" value={selItem.shadowColor ?? '#000000'} onChange={e => updateSelItem({ shadowColor: e.target.value })} />
+              </label>
+            )}
+            <span style={{ fontSize: 12, color: 'var(--text-sub)', marginLeft: 8 }}>変形</span>
+            {([['none', 'なし'], ['arch-up', 'アーチ上'], ['arch-down', 'アーチ下'], ['wave', '波']] as const).map(([v, lbl]) => (
+              <button key={v} className={`eyecatch-mode-btn${(selItem.warp ?? 'none') === v ? ' active' : ''}`} onClick={() => updateSelItem({ warp: v })}>{lbl}</button>
+            ))}
+            {(selItem.warp ?? 'none') !== 'none' && (
+              <>
+                <input type="range" min={0} max={100} step={5} value={selItem.warpAmount ?? 50} onChange={e => updateSelItem({ warpAmount: Number(e.target.value) })} style={{ flex: '0 1 110px' }} />
+                <span style={{ fontSize: 12, minWidth: 22 }}>{selItem.warpAmount ?? 50}</span>
+              </>
+            )}
+          </div>
         </div>
       )}
 
